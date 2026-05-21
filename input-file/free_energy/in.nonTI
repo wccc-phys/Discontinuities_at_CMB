@@ -1,0 +1,141 @@
+clear
+#--------------------------- Different Temp -------------------------------------#
+variable		    TEMP equal ${temperature}		# Temperature
+variable		    PRESS equal ${pressure}*1e4		# GPa
+variable		    equil equal 50e3				# TI equilibrium steps before TI simulation
+variable            stat equal ${t}*1e3		    	# TI sample steps
+variable        	NPT_STEPS equal 60000			# NPT steps
+variable        	AVG_STEPS equal 20000 			# In NPT simulation, time average of lattice constants and volumes starts from AVG_STEPS
+variable       		NVT_STEPS equal 40000			# NVT steps
+variable       		PRINT_STEPS equal 20000			
+variable       		SAMPLE_STEPS equal 10000		# time average para. in NVT simulation
+
+variable        	RANDOM equal 876273				# RANDOM seed
+
+#--------------------------- System setup -------------------------------------#
+units           	metal  
+boundary        	p p p 
+atom_style      	atomic 
+
+read_data       	${system}.data	# lammps-ignore
+replicate       	${size_x} ${size_y} ${size_z}
+
+
+#-----------potential statement----------#
+pair_style		    deepmd ./${DP_FILE} fparam ${TEMP}
+pair_coeff			* *
+atom_modify		    sort 10000 0.0
+timestep		    0.5e-3
+
+#---------------------- Simulation setup --------------------------------------#
+
+#-----------NPT relaxation simulation----------#
+compute         	msd_com all msd com yes  
+variable        	msd equal c_msd_com[4]
+
+variable        	myTEMP equal temp
+variable        	myPRESS equal press
+variable        	ETOTAL equal etotal
+variable        	VOL equal vol
+variable        	RHO equal density
+variable        	STEP equal step
+variable        	rnd equal round(random(0,999999,${RANDOM}))
+
+variable        	v_lx equal lx
+variable        	v_ly equal ly
+variable        	v_lz equal lz
+variable        	v_xy equal xy
+variable        	v_xz equal xz
+variable        	v_yz equal yz
+variable        	v_vol equal vol
+
+thermo_style		custom step cpu temp ke pe lx ly lz pxx pyy pzz 
+thermo			    1000
+
+velocity       		all create ${TEMP} ${rnd} dist gaussian rot yes
+fix             	1 all npt temp ${TEMP} ${TEMP} 0.1 iso ${PRESS} ${PRESS} 0.5
+fix             	avg_box all ave/time 1 ${AVG_STEPS} ${AVG_STEPS} &
+                	v_v_lx v_v_ly v_v_lz v_v_xy v_v_xz v_v_yz v_v_vol start ${AVG_STEPS} &
+                	file box_avg.${sys}.${system}.${TEMP}K_${pressure}GPa.dat
+run            		${NPT_STEPS}
+unfix           	1
+
+variable        	avg_lx equal f_avg_box[1]
+variable        	avg_ly equal f_avg_box[2]
+variable        	avg_lz equal f_avg_box[3]
+variable        	avg_xy equal f_avg_box[4]
+variable        	avg_xz equal f_avg_box[5]
+variable        	avg_yz equal f_avg_box[6]
+variable        	avg_vol equal f_avg_box[7]
+
+if "${v_xy} == 0 && ${v_xz} == 0 && ${v_yz} == 0" then &
+"change_box      all x final 0 ${avg_lx} y final 0 ${avg_ly} z final 0 ${avg_lz} remap" &
+else &
+"change_box      all x final 0 ${avg_lx} y final 0 ${avg_ly} z final 0 ${avg_lz} xy final ${avg_xy} xz final ${avg_xz} yz final ${avg_yz} remap" 
+run             0
+unfix 				avg_box
+
+write_restart   	restart.${sys}.${system}.${TEMP}K_${pressure}GPa_${size_x}_${size_y}_${size_z}
+
+fix             	2 all print 100 "${STEP} ${myTEMP} ${myPRESS} ${VOL} ${RHO} ${ETOTAL} ${msd}" title "# step temp[K] press[bars] vol[A^3] density[gcc] etotal[eV] msd[A^2] " file thermo.${sys}.${system}.${TEMP}K_${pressure}GPa_${size_x}_${size_y}_${size_z}.dat screen no
+
+fix             	ave all ave/time 1 ${SAMPLE_STEPS} ${PRINT_STEPS} c_msd_com[4] file msd.${sys}.${system}.${TEMP}K_${pressure}GPa_${size_x}_${size_y}_${size_z}.dat
+fix             	1 all nvt temp ${TEMP} ${TEMP} 0.05  
+run             	${NVT_STEPS}
+
+unfix           	1
+unfix           	ave
+unfix       	    2
+
+# The order of the fix commands is important: thermostat AFTER thermodynamic integration force interpolation.
+variable		    xcm equal xcm(all,x)
+variable		    ycm equal xcm(all,y)
+variable		    zcm equal xcm(all,z)
+variable      	    rnd equal round(random(0,999999,${RANDOM}))
+
+# fix 				f1 all nph aniso 0.0 0.0 1.0 fixedpoint ${xcm} ${ycm} ${zcm}
+
+fix			        f2 all ti/spring ${K} ${stat} ${equil} function 2
+fix			        f3 all langevin ${TEMP} ${TEMP} 0.1 ${rnd} zero yes
+# fix			        f1 all nve
+fix           		f1 all nvt temp ${TEMP} ${TEMP} 0.05  
+
+# FIX COM
+fix                 fc all recenter INIT INIT INIT
+fix                 fm all momentum 1 linear 1 1 1
+
+# Compute temperature excluding center-of-mass velocities.
+compute			    c1 all temp/com
+fix_modify		    f3 temp c1
+
+# Output variables.
+variable		    step    equal step
+variable		    dU      equal pe-f_f2 # Used on the integration.
+variable		    U1      equal pe # Used on the integration.
+variable		    U2      equal f_f2 # Used on the integration.
+variable		    lambda  equal f_f2[1] # For reference or integration.
+variable		    dlambda equal f_f2[2] # For reference or integration.
+variable		    press equal press
+variable		    vol equal vol
+
+# Coords output.
+# dump                imf all custom 10000 Coords_${system}_${PRESS}_${TEMP}K.txt id type x y z vx vy vz
+
+#------------------------- Running the simulation -----------------------------#
+# Forward nonequilibrium thermodynamic integration.
+run			        ${equil}		# Equilibrate system at lambda = 0.
+fix			        f4 all print 10 "${step} ${dU} ${lambda} ${dlambda} ${U1} ${U2} ${press} ${vol}" & 
+                	screen no file forward_${system}_${TEMP}K_${PRESS}.dat title '# step dU lambda dlambda U1 U2 press vol'
+run			        ${stat}			# Lambda switching: 0 -> 1.
+unfix			    f4
+
+write_data		    out_forward_${system}_${TEMP}K_${pressure}GPa.lmp
+
+# Backward nonequilibrium thermodynamic integration.
+run     			${equil}		# Equilibrate system at lambda = 1.
+fix		        	f4 all print 10 "${step} ${dU} ${lambda} ${dlambda} ${U1} ${U2} ${press} ${vol}" & 
+                	screen no file backward_${system}_${TEMP}K_${PRESS}.dat title '# step dU lambda dlambda U1 U2 press vol'
+run			        ${stat}			# Lambda switching: 1 -> 0.
+unfix			    f4
+
+write_data		    out_backward_${system}_${TEMP}K_${pressure}GPa.lmp 

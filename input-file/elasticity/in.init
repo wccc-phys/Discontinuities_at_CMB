@@ -1,0 +1,56 @@
+# NOTE: This script can be modified for different atomic structures, 
+# units, etc. See in.elastic for more info.
+#
+
+# Define the finite deformation size. Try several values of this
+# variable to verify that results do not depend on it.
+variable up equal 5e-3
+ 
+# metal units, elastic constants in GPa
+variable cfac equal 1.0e-4
+variable cunits string GPa
+
+variable temp equal ${temperature}                 # temperature of initial sample
+variable press equal ${pressure}*1e4
+variable RANDOM equal 876273
+
+# Define MD parameters
+variable nevery equal 10                  # sampling interval
+variable nrepeat equal 500                 # number of samples
+variable nfreq equal ${nevery}*${nrepeat} # length of one average
+variable nthermo equal ${nfreq}           # interval for thermo output
+variable nequil equal 1*${nthermo}       # length of equilibration run
+variable nrun equal 9*${nthermo}          # length of equilibrated run
+
+variable timestep equal 0.001             # timestep
+
+variable adiabatic equal 1                # adiabatic (1) or isothermal (2)
+variable tdamp equal 0.1                 # time constant for thermostat
+# variable seed equal 123457                # seed for thermostat
+variable strain_direction string pos
+variable NPT_STEPS equal 20000
+variable NVT_STEPS equal ${NPT_STEPS}
+variable AVG_STEPS equal 2000 
+variable nlat index ${size}                     # number of lattice unit cells
+
+variable rnd equal round(random(0,999999,${RANDOM}))
+variable seed equal round(random(0,999999,${RANDOM}))
+# generate the box and atom positions using a diamond lattice
+
+units		metal
+atom_style  atomic 
+boundary	p p p
+
+
+
+read_data       ${sys}.data	# lammps-ignore
+replicate       ${nlat} ${nlat} ${nlat}
+
+
+velocity       	all create ${temp} ${rnd} dist gaussian rot yes
+
+variable temp_out format temp %.0f
+variable outfile string elastic.${temp_out}_${pressure}.dat
+
+print "temperature = ${temp} K" file ${outfile}
+print "pressure = ${pressure} GPa" append ${outfile}

@@ -1,0 +1,75 @@
+label           loop
+variable        idx loop 20
+
+variable        i equal 0+(${idx}-1)*5
+variable        p equal ${i}*10000
+
+print           "idx = ${idx}"
+log             ${T}.${i}.log.lammps
+
+# --------------  Initial statement --------------  # 
+units           metal
+boundary        p p p
+atom_style      atomic
+
+variable        DUMP_STEP equal 5000
+variable        dt equal 0.0005
+variable        N_steps equal 20000
+
+# -------------- Geometrical Configuration --------------  # 
+read_data       ${system}.data
+
+# --------------simulation set--------------  # 
+pair_style      deepmd ./{DP_file} fparam $T
+pair_coeff      * *
+
+timestep        ${dt}
+
+neighbor        1 bin
+neigh_modify    every 10 delay 0 check no
+
+# --------------compute & dump--------------  # 
+thermo          100
+thermo_style    custom step time temp press vol density etotal cpu atoms
+
+variable        myTEMP equal temp
+variable        myPRESS equal press
+variable        ETOTAL equal etotal
+variable        VOL equal vol
+variable        RHO equal density
+variable        STEP equal step
+variable        myENTHALPY equal enthalpy
+
+variable        pdamp equal 1000*${dt}
+
+# -------------- run --------------  # 
+velocity        all create $T 88888 dist gaussian rot yes
+
+fix             1 all npt temp $T $T 0.1 aniso $p $p ${pdamp}
+run             ${N_steps}
+
+unfix           1
+
+reset_timestep  0
+
+compute         RDF all rdf 200
+fix             rdf all ave/time 100 100 40000 c_RDF[*] file rdf-${T}-${i}.txt mode vector
+fix             2 all print 100 "${STEP} ${myTEMP} ${myPRESS} ${VOL} ${RHO} ${myENTHALPY} ${ETOTAL}" file thermo-${T}-${i}.dat title "# step temp[K] press[bars] vol[A^3] density[gcc] enthalpy[eV] etotal[eV]" screen no
+
+fix             1 all npt temp $T $T 0.1 aniso $p $p ${pdamp}
+
+run             40000
+unfix           1
+unfix           2
+unfix           rdf
+
+# -------------- write restart --------------  #
+print           "loop ${idx} (p = ${i} GPa) done"
+clear
+
+next            idx
+jump            SELF loop
+
+# --------------------------------------------
+label           break
+print           "all done" 
